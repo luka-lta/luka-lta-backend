@@ -9,6 +9,13 @@ import type { Project } from "@/api/projects/schema.ts";
 import { useProjects } from "@/feature/project-management/context/projects-context.tsx";
 import { PROJECT_STATUS } from "@/feature/project-management/projectStatus.ts";
 
+/** Deutscher Text vorhanden, englischer nicht: unter /en erscheint dann Deutsch. */
+function isEnglishTextMissing(project: Project): boolean {
+  const english = project.translations.en;
+  return (project.shortDescription !== null && english.shortDescription === null)
+    || (project.description !== null && english.description === null);
+}
+
 interface ProjectCardProps {
   project: Project;
   position: number;
@@ -85,6 +92,9 @@ export function ProjectCard({ project, position }: ProjectCardProps) {
                 <EyeOff className="size-3" aria-hidden />
                 Ausgeblendet
               </Badge>
+            )}
+            {isEnglishTextMissing(project) && (
+              <Badge variant="outline" title="Englische Texte fehlen, /en zeigt Deutsch">EN fehlt</Badge>
             )}
             {project.category && <Badge variant="secondary">{project.category}</Badge>}
             {project.tags.map((tag) => (
