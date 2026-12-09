@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { AlertCircle, Check } from "lucide-react";
 import { z } from "zod";
 import { Controller, type FieldErrors, type SubmitHandler, useForm } from "react-hook-form";
@@ -6,7 +6,6 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert.tsx";
 import { TextInput } from "@/components/form/TextInput.tsx";
-import { Textarea } from "@/components/ui/textarea.tsx";
 import { Label } from "@/components/ui/label.tsx";
 import { Switch } from "@/components/ui/switch.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select.tsx";
@@ -19,9 +18,14 @@ import {
   useUpdateProject,
   useUploadProjectAsset,
 } from "@/api/projects/hooks.ts";
-import type { Project, ProjectInput, ProjectStatus } from "@/api/projects/schema.ts";
+import type { Project, ProjectAsset, ProjectInput, ProjectStatus } from "@/api/projects/schema.ts";
 import { ProjectTagsField } from "@/feature/project-management/components/ProjectTagsField.tsx";
+import { ProjectDescriptionField } from "@/feature/project-management/components/ProjectDescriptionField.tsx";
 import { ProjectImageInput } from "@/feature/project-management/components/ProjectImageInput.tsx";
+import {
+  type PendingScreenshot,
+  ProjectScreenshotsField,
+} from "@/feature/project-management/components/ProjectScreenshotsField.tsx";
 import { getApiErrorMessage } from "@/lib/apiError.ts";
 import { PROJECT_STATUS } from "@/feature/project-management/projectStatus.ts";
 
@@ -64,11 +68,15 @@ const projectFormSchema = z.object({
     .regex(/^\d{4}$/, "Jahr bitte vierstellig angeben")
     .or(z.literal("")),
   isClientProject: z.boolean(),
+  enShortDescription: z.string().max(255, "Höchstens 255 Zeichen").or(z.literal("")),
+  enDescription: z.string().or(z.literal("")),
+  enRole: z.string().max(100, "Höchstens 100 Zeichen").or(z.literal("")),
+  enLiveLabel: z.string().max(100, "Höchstens 100 Zeichen").or(z.literal("")),
 });
 
 type ProjectFormValues = z.infer<typeof projectFormSchema>;
 
-type TabId = "general" | "links" | "details" | "media";
+type TabId = "general" | "english" | "links" | "details" | "media";
 
 /**
  * Ordnet jedes Formularfeld genau einem Tab zu. Daraus leiten sich die
@@ -76,6 +84,7 @@ type TabId = "general" | "links" | "details" | "media";
  */
 const TAB_FIELDS: Record<TabId, readonly (keyof ProjectFormValues)[]> = {
   general: ["name", "slug", "shortDescription", "description", "status", "isVisible", "category"],
+  english: ["enShortDescription", "enDescription", "enRole", "enLiveLabel"],
   links: ["websiteUrl", "liveLabel", "repositoryUrl", "repositoryOwner", "repositoryName", "demoUrl", "documentationUrl"],
   details: ["tagIds", "techStack", "role", "projectYear", "isClientProject"],
   media: [],
@@ -83,6 +92,7 @@ const TAB_FIELDS: Record<TabId, readonly (keyof ProjectFormValues)[]> = {
 
 const TABS: { id: TabId; label: string }[] = [
   { id: "general", label: "Allgemein" },
+  { id: "english", label: "Englisch" },
   { id: "links", label: "Links" },
   { id: "details", label: "Details" },
   { id: "media", label: "Bilder" },
@@ -135,6 +145,10 @@ function buildDefaultValues(project: Project | null): ProjectFormValues {
       role: "",
       projectYear: "",
       isClientProject: false,
+      enShortDescription: "",
+      enDescription: "",
+      enRole: "",
+      enLiveLabel: "",
     };
   }
 
@@ -158,6 +172,10 @@ function buildDefaultValues(project: Project | null): ProjectFormValues {
     role: project.role ?? "",
     projectYear: project.year !== null ? String(project.year) : "",
     isClientProject: project.isClientProject,
+    enShortDescription: project.translations.en.shortDescription ?? "",
+    enDescription: project.translations.en.description ?? "",
+    enRole: project.translations.en.role ?? "",
+    enLiveLabel: project.translations.en.liveLabel ?? "",
   };
 }
 
@@ -190,6 +208,14 @@ function buildProjectInput(values: ProjectFormValues): ProjectInput {
     role: toNullableString(values.role),
     projectYear: trimmedYear === "" ? null : Number(trimmedYear),
     isClientProject: values.isClientProject,
+    translations: {
+      en: {
+        shortDescription: toNullableString(values.enShortDescription),
+        description: toNullableString(values.enDescription),
+        role: toNullableString(values.enRole),
+        liveLabel: toNullableString(values.enLiveLabel),
+      },
+    },
   };
 }
 
@@ -198,6 +224,13 @@ export function ProjectFormDialog({ mode, project, open, onOpenChange }: Props) 
   const [logoRemoved, setLogoRemoved] = useState(false);
   const [coverAsset, setCoverAsset] = useState<PendingAsset | null>(null);
   const [coverRemoved, setCoverRemoved] = useState(false);
+  const [pendingScreenshots, setPendingScreenshots] = useState<PendingScreenshot[]>([]);
+  const [removedScreenshotIds, setRemovedScreenshotIds] = useState<string[]>([]);
+  // Bereits gespeicherte Screenshot-Änderungen: verhindert doppelte Uploads/Deletes, wenn nach einem
+  // Teilfehler erneut gespeichert wird (der übergebene `project` ist ein Schnappschuss und bleibt veraltet).
+  const [deletedScreenshotIds, setDeletedScreenshotIds] = useState<string[]>([]);
+  const [uploadedScreenshots, setUploadedScreenshots] = useState<ProjectAsset[]>([]);
+  const pendingScreenshotsRef = useRef<PendingScreenshot[]>([]);
   const [assetErrorMessage, setAssetErrorMessage] = useState<string | null>(null);
   const [isUploadingAssets, setIsUploadingAssets] = useState(false);
   const [createdProjectId, setCreatedProjectId] = useState<string | null>(null);
@@ -214,6 +247,20 @@ export function ProjectFormDialog({ mode, project, open, onOpenChange }: Props) 
   const uploadAsset = useUploadProjectAsset();
   const deleteAsset = useDeleteProjectAsset();
 
+  useEffect(() => {
+    pendingScreenshotsRef.current = pendingScreenshots;
+  }, [pendingScreenshots]);
+
+  useEffect(() => {
+    return () => {
+      pendingScreenshotsRef.current.forEach((screenshot) => URL.revokeObjectURL(screenshot.previewUrl));
+    };
+  }, []);
+
+  const visibleScreenshots = [...(project?.screenshots ?? []), ...uploadedScreenshots].filter(
+    (screenshot) => !removedScreenshotIds.includes(screenshot.id),
+  );
+
   const isSaving = createProject.isPending || updateProject.isPending || isUploadingAssets;
   const saveError = createProject.error ?? updateProject.error ?? null;
 
@@ -222,6 +269,11 @@ export function ProjectFormDialog({ mode, project, open, onOpenChange }: Props) 
     setLogoRemoved(false);
     setCoverAsset(null);
     setCoverRemoved(false);
+    pendingScreenshots.forEach((screenshot) => URL.revokeObjectURL(screenshot.previewUrl));
+    setPendingScreenshots([]);
+    setRemovedScreenshotIds([]);
+    setDeletedScreenshotIds([]);
+    setUploadedScreenshots([]);
     setAssetErrorMessage(null);
     setCreatedProjectId(null);
     setActiveTab("general");
@@ -278,6 +330,57 @@ export function ProjectFormDialog({ mode, project, open, onOpenChange }: Props) 
     } else if (coverRemoved && project?.cover) {
       await deleteAsset.mutateAsync({ projectId, assetId: project.cover.id });
     }
+
+    await syncScreenshots(projectId);
+  }
+
+  /** Erst löschen, dann hochladen: die API vergibt die Reihenfolge neuer Screenshots fortlaufend. */
+  async function syncScreenshots(projectId: string) {
+    for (const assetId of removedScreenshotIds) {
+      if (deletedScreenshotIds.includes(assetId)) continue;
+
+      await deleteAsset.mutateAsync({ projectId, assetId });
+      setDeletedScreenshotIds((previous) => [...previous, assetId]);
+    }
+
+    for (const screenshot of pendingScreenshots) {
+      const asset = await uploadAsset.mutateAsync({
+        projectId,
+        type: "screenshot",
+        file: screenshot.blob,
+        fileName: screenshot.fileName,
+        altText: toNullableString(screenshot.altText),
+      });
+
+      URL.revokeObjectURL(screenshot.previewUrl);
+      setPendingScreenshots((previous) => previous.filter((item) => item.localId !== screenshot.localId));
+      setUploadedScreenshots((previous) => [...previous, asset]);
+    }
+  }
+
+  function addPendingScreenshot(blob: Blob, fileName: string) {
+    const screenshot: PendingScreenshot = {
+      localId: crypto.randomUUID(),
+      blob,
+      fileName,
+      previewUrl: URL.createObjectURL(blob),
+      altText: "",
+    };
+    setPendingScreenshots((previous) => [...previous, screenshot]);
+  }
+
+  function removePendingScreenshot(localId: string) {
+    setPendingScreenshots((previous) => {
+      const screenshot = previous.find((item) => item.localId === localId);
+      if (screenshot) URL.revokeObjectURL(screenshot.previewUrl);
+      return previous.filter((item) => item.localId !== localId);
+    });
+  }
+
+  function changePendingScreenshotAltText(localId: string, altText: string) {
+    setPendingScreenshots((previous) =>
+      previous.map((item) => (item.localId === localId ? { ...item, altText } : item)),
+    );
   }
 
   const onSubmit: SubmitHandler<ProjectFormValues> = async (values) => {
@@ -342,7 +445,7 @@ export function ProjectFormDialog({ mode, project, open, onOpenChange }: Props) 
       isSubmitting={isSaving}
     >
       <Tabs value={activeTab} onValueChange={(value) => selectTab(value as TabId)} className="space-y-5">
-        <TabsList className="grid h-auto w-full grid-cols-4">
+        <TabsList className="grid h-auto w-full grid-cols-5">
           {TABS.map((tab) => {
             const hasError = TAB_FIELDS[tab.id].some((name) => form.formState.errors[name] !== undefined);
             const isDone = visitedTabs.includes(tab.id) && tab.id !== activeTab;
@@ -396,7 +499,15 @@ export function ProjectFormDialog({ mode, project, open, onOpenChange }: Props) 
               <Controller
                 control={form.control}
                 name="description"
-                render={({ field }) => <Textarea id="project-description" rows={4} {...field} />}
+                render={({ field }) => (
+                  <ProjectDescriptionField
+                    ref={field.ref}
+                    id="project-description"
+                    value={field.value}
+                    onChange={field.onChange}
+                    onBlur={field.onBlur}
+                  />
+                )}
               />
             </div>
             <div className="grid gap-5 sm:grid-cols-2">
@@ -437,6 +548,59 @@ export function ProjectFormDialog({ mode, project, open, onOpenChange }: Props) 
                 />
               }
             />
+          </TabsContent>
+
+          <TabsContent value="english" className="mt-0 space-y-5">
+            <p className="text-muted-foreground text-xs">
+              Texte für die englische Seite (/en). Leere Felder zeigen dort den deutschen Text.
+            </p>
+            <TextInput
+              name="enShortDescription"
+              id="project-en-short-description"
+              label="Short description"
+              form={form}
+              type="text"
+              optional
+              placeholder={form.watch("shortDescription") || undefined}
+            />
+            <div className="space-y-2">
+              <Label htmlFor="project-en-description">
+                Description <span className="font-normal text-muted-foreground">(optional)</span>
+              </Label>
+              <Controller
+                control={form.control}
+                name="enDescription"
+                render={({ field }) => (
+                  <ProjectDescriptionField
+                    ref={field.ref}
+                    id="project-en-description"
+                    value={field.value}
+                    onChange={field.onChange}
+                    onBlur={field.onBlur}
+                  />
+                )}
+              />
+            </div>
+            <div className="grid gap-5 sm:grid-cols-2">
+              <TextInput
+                name="enRole"
+                id="project-en-role"
+                label="Role"
+                form={form}
+                type="text"
+                optional
+                placeholder={form.watch("role") || undefined}
+              />
+              <TextInput
+                name="enLiveLabel"
+                id="project-en-live-label"
+                label="Link label"
+                form={form}
+                type="text"
+                optional
+                placeholder={form.watch("liveLabel") || undefined}
+              />
+            </div>
           </TabsContent>
 
           <TabsContent value="links" className="mt-0 space-y-5">
@@ -532,6 +696,20 @@ export function ProjectFormDialog({ mode, project, open, onOpenChange }: Props) 
                   }}
                 />
               </div>
+            </div>
+            <div className="space-y-2">
+              <Label>
+                Screenshots <span className="font-normal text-muted-foreground">(optional)</span>
+              </Label>
+              <ProjectScreenshotsField
+                screenshots={visibleScreenshots}
+                pending={pendingScreenshots}
+                disabled={isSaving}
+                onAdd={addPendingScreenshot}
+                onRemoveExisting={(assetId) => setRemovedScreenshotIds((previous) => [...previous, assetId])}
+                onRemovePending={removePendingScreenshot}
+                onAltTextChange={changePendingScreenshotAltText}
+              />
             </div>
           </TabsContent>
         </div>

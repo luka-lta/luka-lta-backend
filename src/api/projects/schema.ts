@@ -11,6 +11,14 @@ export const projectAssetSchema = z.object({
   sortOrder: z.number(),
 });
 
+/** Englische Fassung der Texte. `null` heißt: Das Portfolio zeigt unter /en den deutschen Text. */
+export const projectTranslationSchema = z.object({
+  shortDescription: z.string().nullable(),
+  description: z.string().nullable(),
+  role: z.string().nullable(),
+  liveLabel: z.string().nullable(),
+});
+
 export const projectSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -38,6 +46,9 @@ export const projectSchema = z.object({
   screenshots: z.array(projectAssetSchema),
   createdAt: z.string().nullable(),
   updatedAt: z.string().nullable(),
+  translations: z.object({
+    en: projectTranslationSchema,
+  }),
 });
 
 export const projectListSchema = z.object({
@@ -55,6 +66,7 @@ export const projectAssetResultSchema = z.object({
 export type Project = z.infer<typeof projectSchema>;
 export type ProjectAsset = z.infer<typeof projectAssetSchema>;
 export type ProjectStatus = z.infer<typeof projectStatusSchema>;
+export type ProjectTranslation = z.infer<typeof projectTranslationSchema>;
 export type ProjectAssetType = ProjectAsset["type"];
 
 /** Nur die Felder, die das Formular schreibt. Assets laufen ueber eigene Endpunkte. */
@@ -79,4 +91,7 @@ export interface ProjectInput {
   projectYear?: number | null;
   isClientProject?: boolean;
   sortOrder?: number;
+  translations?: {
+    en: Partial<ProjectTranslation>;
+  };
 }

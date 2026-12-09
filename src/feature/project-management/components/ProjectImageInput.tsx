@@ -36,6 +36,12 @@ const ASPECT_RATIOS: Record<ProjectAssetType, number | undefined> = {
   screenshot: undefined,
 };
 
+const ASSET_LABELS: Record<ProjectAssetType, string> = {
+  logo: "Logo",
+  cover: "Cover",
+  screenshot: "Screenshot",
+};
+
 /** Startqualitaet fuer die WebP-Umkodierung, wird bei Bedarf schrittweise gesenkt. */
 const INITIAL_WEBP_QUALITY = 0.9;
 const MIN_WEBP_QUALITY = 0.5;
@@ -272,7 +278,7 @@ export function ProjectImageInput({ type, currentUrl, onSelect, onClear, disable
           <div className="flex w-full flex-col items-center gap-2">
             <img
               src={previewUrl}
-              alt={type === "logo" ? "Logo-Vorschau" : "Cover-Vorschau"}
+              alt={`${ASSET_LABELS[type]}-Vorschau`}
               className={cn("max-h-40 w-auto rounded-md object-contain", type === "logo" && "aspect-square")}
             />
             <p className="text-wrap text-muted-foreground text-xs">Bild hierher ziehen oder klicken, um es zu ersetzen</p>
@@ -287,7 +293,7 @@ export function ProjectImageInput({ type, currentUrl, onSelect, onClear, disable
       {previewUrl && (
         <Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={handleClear}>
           <XIcon className="size-4" />
-          {type === "logo" ? "Logo entfernen" : "Cover entfernen"}
+          {ASSET_LABELS[type]} entfernen
         </Button>
       )}
     </div>
